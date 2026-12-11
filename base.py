@@ -14,7 +14,7 @@ MOTIFS = ["Travail personnel","Projet","Cours","Soutien","Autre"]
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS eleve(id INTEGER PRIMARY KEY, identifiant TEXT UNIQUE NOT NULL,
-  nom TEXT NOT NULL, prenom TEXT NOT NULL, classe TEXT NOT NULL);
+  nom TEXT NOT NULL, classe TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS creneau(id INTEGER PRIMARY KEY, libelle TEXT, debut TEXT, fin TEXT);
 CREATE TABLE IF NOT EXISTS motif(id INTEGER PRIMARY KEY, libelle TEXT UNIQUE);
 CREATE TABLE IF NOT EXISTS pointage(id INTEGER PRIMARY KEY, jour TEXT NOT NULL,
@@ -68,17 +68,18 @@ class Base:
         sel, emp = self.q("SELECT sel,empreinte FROM admin")[0]
         return hmac.compare_digest(emp, self._hacher(mdp, sel))
 
-    def pointer(self, identifiant, creneau_id, motif_id):
-        r = self.q("SELECT id,prenom,nom FROM eleve WHERE identifiant=?", identifiant.strip())
-        if not r:
-            raise ValueError("Identifiant inconnu.")
+    def eleves(self, classe):
+        return self.q("SELECT id,nom FROM eleve WHERE classe=? ORDER BY nom", classe)
+
+    def pointer(self, eleve_id, creneau_id, motif_id):
+        if eleve_id is None:
+            raise ValueError("Choisissez votre classe puis votre nom.")
         try:
             with self.cx:
                 self.cx.execute("INSERT INTO pointage(jour,eleve_id,creneau_id,motif_id) VALUES(?,?,?,?)",
-                                (date.today().isoformat(), r[0][0], creneau_id, motif_id))
+                                (date.today().isoformat(), eleve_id, creneau_id, motif_id))
         except sqlite3.IntegrityError:
             raise ValueError("Présence déjà enregistrée sur ce créneau.")
-        return f"{r[0][1]} {r[0][2]}"
 
     def pointer_classe(self, classe, jour, creneau_id, motif_id):
         """Retourne le nombre d'élèves ajoutés (les doublons sont ignorés)."""
@@ -89,8 +90,7 @@ class Base:
                 (jour.isoformat(), creneau_id, motif_id, classe)).rowcount
 
     def importer(self, chemin):
-        """CSV : identifiant;nom;prenom;classe. Tout est importé, ou rien."""
-        champs = ["identifiant","nom","prenom","classe"]
+        """Ne garde que le nom et la classe. Tout est importé, ou rien."""
         try:
             texte = Path(chemin).read_text(encoding="utf-8-sig")
         except UnicodeDecodeError:  # CSV enregistré par Excel
@@ -98,19 +98,22 @@ class Base:
         lignes = texte.splitlines()
         sep = ";" if lignes and ";" in lignes[0] else ","
         lecteur = csv.DictReader(lignes, delimiter=sep)
+        champs = ["NOM Prenom", "MEL M", "CLASSE M"]
         if not set(champs) <= set(lecteur.fieldnames or []):
-            raise ValueError("Colonnes attendues : " + ";".join(champs))
+            raise ValueError("Colonnes attendues : " + ", ".join(champs))
         eleves = []
         for n, ligne in enumerate(lecteur, 2):
-            v = [(ligne[c] or "").strip() for c in champs]
-            if not all(v):
+            nom, mel, classe = [(ligne[c] or "").strip() for c in champs]
+            if not (nom and mel and classe):
                 raise ValueError(f"Ligne {n} incomplète.")
-            eleves.append(v)
+            # Le mail sert de clé unique, mais seule son empreinte est stockée
+            cle = hashlib.sha256(mel.lower().encode()).hexdigest()
+            eleves.append((cle, nom, classe))
         with self.cx:
             self.cx.executemany(
-                "INSERT INTO eleve(identifiant,nom,prenom,classe) VALUES(?,?,?,?) "
-                "ON CONFLICT(identifiant) DO UPDATE SET nom=excluded.nom, "
-                "prenom=excluded.prenom, classe=excluded.classe", eleves)
+                "INSERT INTO eleve(identifiant,nom,classe) VALUES(?,?,?) "
+                "ON CONFLICT(identifiant) DO UPDATE SET nom=excluded.nom, classe=excluded.classe",
+                eleves)
         return len(eleves)
 
     def stats(self, debut, fin, axe):

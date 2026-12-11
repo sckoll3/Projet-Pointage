@@ -125,18 +125,31 @@ class Pointage(QWidget):
         self.setWindowTitle("Pointage de présence en salle")
         self.resize(480, 300)
         f = QFormLayout(self)
-        self.identifiant = QLineEdit()
-        self.identifiant.returnPressed.connect(self.pointer)
+        self.classe, self.eleve = QComboBox(), QComboBox()
+        self.classe.currentTextChanged.connect(self.afficher_eleves)
         self.creneau, self.motif = liste(base.creneaux()), liste(base.motifs())
         self.message = QLabel()
         self.message.setWordWrap(True)
-        f.addRow("Identifiant", self.identifiant)
+        f.addRow("Classe", self.classe)
+        f.addRow("Nom", self.eleve)
         f.addRow("Créneau", self.creneau)
         f.addRow("Motif", self.motif)
         f.addRow(bouton("Pointer ma présence", self.pointer))
         f.addRow(self.message)
         f.addRow(bouton("Espace responsable", self.responsable))
         self.choisir_creneau()
+        self.charger_classes()
+
+    def charger_classes(self):
+        self.classe.clear()
+        self.classe.addItems(self.base.classes())
+        self.classe.setCurrentIndex(-1)  # aucun choix par défaut
+
+    def afficher_eleves(self, classe):
+        self.eleve.clear()
+        for i, nom in self.base.eleves(classe):
+            self.eleve.addItem(nom, i)
+        self.eleve.setCurrentIndex(-1)
 
     def choisir_creneau(self):
         i = self.creneau.findData(self.base.creneau_actuel())
@@ -144,12 +157,12 @@ class Pointage(QWidget):
 
     def pointer(self):
         try:
-            nom = self.base.pointer(self.identifiant.text(), self.creneau.currentData(),
-                                    self.motif.currentData())
-            self.message.setText(f"✔ Présence enregistrée : {nom}")
+            self.base.pointer(self.eleve.currentData(), self.creneau.currentData(),
+                              self.motif.currentData())
+            self.message.setText(f"✔ Présence enregistrée : {self.eleve.currentText()}")
+            self.classe.setCurrentIndex(-1)
         except ValueError as e:
             self.message.setText(f"✖ {e}")
-        self.identifiant.clear()
         self.choisir_creneau()
 
     def demander(self, titre):
@@ -174,6 +187,7 @@ class Pointage(QWidget):
                 self.message.setText("✖ Mot de passe incorrect.")
                 return
         Responsable(self.base, self).exec()
+        self.charger_classes()
         self.choisir_creneau()
 
 if __name__ == "__main__":
