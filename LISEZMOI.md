@@ -6,7 +6,7 @@
 Créer un .exe : `pip install pyinstaller` puis `pyinstaller --onefile --windowed app.py`
 
 ## Première utilisation
-1. Vérifier les horaires (`CRENEAUX`) et motifs (`MOTIFS`) dans `base.py` avant le premier lancement.
+1. Vérifier les motifs (`MOTIFS`) et les horaires (`CRENEAUX`) dans `base.py` avant le premier lancement.
    Pour les changer ensuite, supprimer `pointage.db` (efface toutes les données).
 2. Cliquer sur « Espace responsable » et créer le mot de passe.
 3. Importer le CSV des élèves (colonnes `NOM Prenom`, `MEL M`, `CLASSE M` ; `eleves_exemple.csv` pour essayer).

@@ -6,10 +6,17 @@ from pathlib import Path
 # Dossier du .exe (PyInstaller) ou du script
 DOSSIER = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
 
-# Horaires à remplacer par les vraies sonneries du lycée (avant le 1er lancement)
-CRENEAUX = [("M1","08:00","08:55"),("M2","08:55","09:50"),("M3","10:05","11:00"),
-            ("M4","11:00","11:55"),("Midi","11:55","13:00"),("S1","13:00","13:55"),
-            ("S2","13:55","14:50"),("S3","15:05","16:00"),("S4","16:00","16:55")]
+# Sonneries du lycée (appliquées à la création de pointage.db)
+CRENEAUX = [("M1","08:00","09:00"),
+            ("M2","09:00","10:10"),
+            ("M3","10:10","11:10"),
+            ("M4","11:10","12:05"),
+            ("M5","12:05","13:00"),
+            ("S1","13:00","14:00"),
+            ("S2","14:00","15:00"),
+            ("S3","15:00","16:05"),
+            ("S4","16:05","17:05"),
+            ("S5","17:05","18:00")]
 MOTIFS = ["Travail personnel","Projet","Cours","Soutien","Autre"]
 
 SCHEMA = """
@@ -49,7 +56,7 @@ class Base:
 
     def creneau_actuel(self):
         h = datetime.now().strftime("%H:%M")
-        return next((c[0] for c in self.creneaux() if c[2] <= h < c[3]), None)
+        return next((c[0] for c in self.creneaux() if h < c[3]), None)  # en cours, sinon le suivant
 
     # Mot de passe : jamais stocké en clair (PBKDF2 + sel)
     @staticmethod
