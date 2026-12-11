@@ -1,0 +1,142 @@
+"""Accès aux données (SQLite) et calculs, sans interface."""
+import csv, hashlib, hmac, os, sqlite3, sys
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+# Dossier du .exe (PyInstaller) ou du script
+DOSSIER = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
+
+# Horaires à remplacer par les vraies sonneries du lycée (avant le 1er lancement)
+CRENEAUX = [("M1","08:00","08:55"),("M2","08:55","09:50"),("M3","10:05","11:00"),
+            ("M4","11:00","11:55"),("Midi","11:55","13:00"),("S1","13:00","13:55"),
+            ("S2","13:55","14:50"),("S3","15:05","16:00"),("S4","16:00","16:55")]
+MOTIFS = ["Travail personnel","Projet","Cours","Soutien","Autre"]
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS eleve(id INTEGER PRIMARY KEY, identifiant TEXT UNIQUE NOT NULL,
+  nom TEXT NOT NULL, prenom TEXT NOT NULL, classe TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS creneau(id INTEGER PRIMARY KEY, libelle TEXT, debut TEXT, fin TEXT);
+CREATE TABLE IF NOT EXISTS motif(id INTEGER PRIMARY KEY, libelle TEXT UNIQUE);
+CREATE TABLE IF NOT EXISTS pointage(id INTEGER PRIMARY KEY, jour TEXT NOT NULL,
+  eleve_id INTEGER NOT NULL REFERENCES eleve(id),
+  creneau_id INTEGER NOT NULL REFERENCES creneau(id),
+  motif_id INTEGER NOT NULL REFERENCES motif(id),
+  UNIQUE(jour, eleve_id, creneau_id));
+CREATE TABLE IF NOT EXISTS admin(id INTEGER PRIMARY KEY CHECK(id=1), sel BLOB, empreinte BLOB);
+"""
+
+class Base:
+    def __init__(self, chemin=DOSSIER / "pointage.db"):
+        self.cx = sqlite3.connect(chemin)
+        self.cx.execute("PRAGMA foreign_keys = ON")
+        self.cx.executescript(SCHEMA)
+        with self.cx:
+            if not self.creneaux():
+                self.cx.executemany("INSERT INTO creneau(libelle,debut,fin) VALUES(?,?,?)", CRENEAUX)
+            self.cx.executemany("INSERT OR IGNORE INTO motif(libelle) VALUES(?)", [(m,) for m in MOTIFS])
+
+    def q(self, sql, *p):
+        return self.cx.execute(sql, p).fetchall()
+
+    def creneaux(self):
+        return self.q("SELECT id,libelle,debut,fin FROM creneau ORDER BY debut")
+
+    def motifs(self):
+        return self.q("SELECT id,libelle FROM motif ORDER BY id")
+
+    def classes(self):
+        return [r[0] for r in self.q("SELECT DISTINCT classe FROM eleve ORDER BY classe")]
+
+    def creneau_actuel(self):
+        h = datetime.now().strftime("%H:%M")
+        return next((c[0] for c in self.creneaux() if c[2] <= h < c[3]), None)
+
+    # Mot de passe : jamais stocké en clair (PBKDF2 + sel)
+    @staticmethod
+    def _hacher(mdp, sel):
+        return hashlib.pbkdf2_hmac("sha256", mdp.encode(), sel, 600_000)
+
+    def admin_existe(self):
+        return bool(self.q("SELECT 1 FROM admin"))
+
+    def creer_admin(self, mdp):
+        sel = os.urandom(16)
+        with self.cx:
+            self.cx.execute("INSERT INTO admin VALUES(1,?,?)", (sel, self._hacher(mdp, sel)))
+
+    def verifier_admin(self, mdp):
+        sel, emp = self.q("SELECT sel,empreinte FROM admin")[0]
+        return hmac.compare_digest(emp, self._hacher(mdp, sel))
+
+    def pointer(self, identifiant, creneau_id, motif_id):
+        r = self.q("SELECT id,prenom,nom FROM eleve WHERE identifiant=?", identifiant.strip())
+        if not r:
+            raise ValueError("Identifiant inconnu.")
+        try:
+            with self.cx:
+                self.cx.execute("INSERT INTO pointage(jour,eleve_id,creneau_id,motif_id) VALUES(?,?,?,?)",
+                                (date.today().isoformat(), r[0][0], creneau_id, motif_id))
+        except sqlite3.IntegrityError:
+            raise ValueError("Présence déjà enregistrée sur ce créneau.")
+        return f"{r[0][1]} {r[0][2]}"
+
+    def pointer_classe(self, classe, jour, creneau_id, motif_id):
+        """Retourne le nombre d'élèves ajoutés (les doublons sont ignorés)."""
+        with self.cx:
+            return self.cx.execute(
+                "INSERT OR IGNORE INTO pointage(jour,eleve_id,creneau_id,motif_id) "
+                "SELECT ?,id,?,? FROM eleve WHERE classe=?",
+                (jour.isoformat(), creneau_id, motif_id, classe)).rowcount
+
+    def importer(self, chemin):
+        """CSV : identifiant;nom;prenom;classe. Tout est importé, ou rien."""
+        champs = ["identifiant","nom","prenom","classe"]
+        try:
+            texte = Path(chemin).read_text(encoding="utf-8-sig")
+        except UnicodeDecodeError:  # CSV enregistré par Excel
+            texte = Path(chemin).read_text(encoding="cp1252")
+        lignes = texte.splitlines()
+        sep = ";" if lignes and ";" in lignes[0] else ","
+        lecteur = csv.DictReader(lignes, delimiter=sep)
+        if not set(champs) <= set(lecteur.fieldnames or []):
+            raise ValueError("Colonnes attendues : " + ";".join(champs))
+        eleves = []
+        for n, ligne in enumerate(lecteur, 2):
+            v = [(ligne[c] or "").strip() for c in champs]
+            if not all(v):
+                raise ValueError(f"Ligne {n} incomplète.")
+            eleves.append(v)
+        with self.cx:
+            self.cx.executemany(
+                "INSERT INTO eleve(identifiant,nom,prenom,classe) VALUES(?,?,?,?) "
+                "ON CONFLICT(identifiant) DO UPDATE SET nom=excluded.nom, "
+                "prenom=excluded.prenom, classe=excluded.classe", eleves)
+        return len(eleves)
+
+    def stats(self, debut, fin, axe):
+        """Liste (libellé, nombre). axe : creneau, motif, jour ou mois."""
+        p = (debut.isoformat(), fin.isoformat())
+        if axe in ("creneau", "motif"):  # axe contrôlé : pas d'injection possible
+            ordre = "t.debut" if axe == "creneau" else "t.id"
+            return self.q(f"SELECT t.libelle, COUNT(p.id) FROM {axe} t LEFT JOIN pointage p "
+                          f"ON p.{axe}_id=t.id AND p.jour BETWEEN ? AND ? "
+                          f"GROUP BY t.id ORDER BY {ordre}", *p)
+        n = 10 if axe == "jour" else 7  # AAAA-MM-JJ ou AAAA-MM
+        return self.q(f"SELECT substr(jour,1,{n}) x, COUNT(*) FROM pointage "
+                      "WHERE jour BETWEEN ? AND ? GROUP BY x ORDER BY x", *p)
+
+def periode(genre, d):
+    """Bornes (début, fin) de la période contenant la date d."""
+    un = timedelta(days=1)
+    if genre == "Jour":
+        return d, d
+    if genre == "Mois":
+        return d.replace(day=1), (d.replace(day=28) + 4*un).replace(day=1) - un
+    a = d.year if d.month >= 9 else d.year - 1  # début d'année scolaire
+    if genre == "Année scolaire":
+        return date(a,9,1), date(a+1,8,31)
+    if d.month in (9,10,11):
+        return date(a,9,1), date(a,11,30)
+    if d.month in (12,1,2):
+        return date(a,12,1), date(a+1,3,1) - un
+    return date(a+1,3,1), date(a+1,8,31)
