@@ -1,6 +1,6 @@
 """Accès aux données (SQLite) et calculs, sans interface."""
 import csv, hashlib, hmac, os, sqlite3, sys
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from pathlib import Path
 
 # Dossier du .exe (PyInstaller) ou du script
@@ -135,17 +135,8 @@ class Base:
                       "WHERE jour BETWEEN ? AND ? GROUP BY jour", *p)
 
 def periode(genre, d):
-    """Bornes (début, fin) de la période contenant la date d."""
-    un = timedelta(days=1)
+    """Jour : la date choisie. Sinon : l'année scolaire qui la contient."""
     if genre == "Jour":
         return d, d
-    if genre == "Mois":
-        return d.replace(day=1), (d.replace(day=28) + 4*un).replace(day=1) - un
-    a = d.year if d.month >= 9 else d.year - 1  # début d'année scolaire
-    if genre == "Année scolaire":
-        return date(a,9,1), date(a+1,8,31)
-    if d.month in (9,10,11):
-        return date(a,9,1), date(a,11,30)
-    if d.month in (12,1,2):
-        return date(a,12,1), date(a+1,3,1) - un
-    return date(a+1,3,1), date(a+1,8,31)
+    a = d.year if d.month >= 9 else d.year - 1
+    return date(a,9,1), date(a+1,7,2)  # fin des cours : 2 juillet

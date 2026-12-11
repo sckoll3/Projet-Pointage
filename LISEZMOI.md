@@ -21,7 +21,7 @@ inscription d'une classe entière. Fermer la fenêtre pour revenir au pointage.
 ## Choix et limites
 - Un seul poste (base locale SQLite).
 - Un élève, une présence par jour et par créneau.
-- Trimestres : sept.-nov., déc.-févr., mars-août.
+- Trimestres : sept.-nov., déc.-févr., mars au 2 juillet (fin de l'année scolaire).
 - Un élève peut pointer à la place d'un autre (évolution : badge ou code PIN).
 - La base n'est pas chiffrée : protéger le compte Windows du poste.
 

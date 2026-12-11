@@ -1,7 +1,6 @@
 """Interface : pointage élève et espace responsable."""
 import sys
-from datetime import timedelta
-from matplotlib import dates as mdates
+from datetime import date, timedelta
 from PySide6.QtCore import QDate
 from PySide6.QtWidgets import (QApplication, QWidget, QDialog, QVBoxLayout, QHBoxLayout,
     QFormLayout, QLabel, QLineEdit, QComboBox, QPushButton, QDateEdit, QTabWidget,
@@ -61,30 +60,38 @@ class Responsable(QDialog):
     def tracer(self):
         genre = self.genre.currentText()
         debut, fin = periode(genre, self.date_stats.date().toPython())
-        axe = "creneau" if genre == "Jour" else "jour"
-        presences = self.base.stats(debut, fin, axe)
-        if genre != "Jour":  # tous les jours de la période, même vides
-            comptes = dict(presences)
-            jours = [debut + timedelta(days=i) for i in range((fin - debut).days + 1)]
-            presences = [(j, comptes.get(j.isoformat(), 0)) for j in jours]
+        if genre == "Année scolaire":  # toutes les années enregistrées
+            extremes = self.base.q("SELECT MIN(jour), MAX(jour) FROM pointage")[0]
+            dates = [debut, debut.replace(year=debut.year - 2)]  # au moins 3 années
+            dates += [date.fromisoformat(x) for x in extremes if x]
+            debut, fin = periode(genre, min(dates))[0], periode(genre, max(dates + [fin]))[1]
+        presences = self.base.stats(debut, fin, "creneau" if genre == "Jour" else "jour")
+        unite = {"Jour":"créneau", "Mois":"mois", "Trimestre":"trimestre"}.get(genre, "année")
+        if genre != "Jour":  # toute l'année scolaire, périodes vides comprises
+            comptes, totaux = dict(presences), {}
+            for i in range((fin - debut).days + 1):
+                j = debut + timedelta(days=i)
+                if genre == "Mois":
+                    cle = f"{j:%m/%Y}"
+                elif genre == "Trimestre":
+                    cle = "T1" if j.month in (9,10,11) else "T2" if j.month in (12,1,2) else "T3"
+                else:
+                    a = j.year if j.month >= 9 else j.year - 1
+                    cle = f"{a}-{a+1}"
+                totaux[cle] = totaux.get(cle, 0) + comptes.get(j.isoformat(), 0)
+            presences = list(totaux.items())
         motifs = self.base.stats(debut, fin, "motif")
         self.figure.clear()
         self.figure.suptitle(f"Du {debut:%d/%m/%Y} au {fin:%d/%m/%Y} : "
                              f"{sum(n for _, n in motifs)} présence(s)")
         graphes = self.figure.subplots(2, 1)
-        series = [(presences, f"Par {axe}"), (motifs, "Par motif")]
+        series = [(presences, f"Par {unite}"), (motifs, "Par motif")]
         for g, (donnees, titre) in zip(graphes, series):
             g.bar([x for x, _ in donnees], [n for _, n in donnees])
             g.set_title(titre)
             g.yaxis.set_major_locator(MaxNLocator(integer=True))
             if len(donnees) > 10:
                 g.tick_params(axis="x", rotation=90, labelsize=7)
-        if genre != "Jour":  # une graduation par jour, semaine ou mois
-            repere, texte = {"Mois": (mdates.DayLocator(), "%d"),
-                             "Trimestre": (mdates.WeekdayLocator(byweekday=mdates.MO), "%d/%m")
-                             }.get(genre, (mdates.MonthLocator(), "%m/%Y"))
-            graphes[0].xaxis.set_major_locator(repere)
-            graphes[0].xaxis.set_major_formatter(mdates.DateFormatter(texte))
         self.toile.draw()
 
     def exporter(self):
