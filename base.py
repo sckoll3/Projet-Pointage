@@ -7,15 +7,15 @@ from pathlib import Path
 DOSSIER = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
 
 # Sonneries du lycée (appliquées à la création de pointage.db)
-CRENEAUX = [("M1","08:00","08:55"),
-            ("M2","09:00","9:55"),
-            ("M3","10:10","11:05"),
+CRENEAUX = [("M1","08:00","09:00"),
+            ("M2","09:00","10:10"),
+            ("M3","10:10","11:10"),
             ("M4","11:10","12:05"),
             ("M5","12:05","13:00"),
-            ("S1","13:00","13:55"),
-            ("S2","14:00","14:55"),
-            ("S3","15:00","15:55"),
-            ("S4","16:05","17:00"),
+            ("S1","13:00","14:00"),
+            ("S2","14:00","15:00"),
+            ("S3","15:00","16:05"),
+            ("S4","16:05","17:05"),
             ("S5","17:05","18:00")]
 MOTIFS = ["Travail personnel","Projet","Cours","Soutien","Autre"]
 
@@ -124,16 +124,15 @@ class Base:
         return len(eleves)
 
     def stats(self, debut, fin, axe):
-        """Liste (libellé, nombre). axe : creneau, motif, jour ou mois."""
+        """Liste (libellé, nombre). axe : creneau, motif ou jour."""
         p = (debut.isoformat(), fin.isoformat())
         if axe in ("creneau", "motif"):  # axe contrôlé : pas d'injection possible
             ordre = "t.debut" if axe == "creneau" else "t.id"
             return self.q(f"SELECT t.libelle, COUNT(p.id) FROM {axe} t LEFT JOIN pointage p "
                           f"ON p.{axe}_id=t.id AND p.jour BETWEEN ? AND ? "
                           f"GROUP BY t.id ORDER BY {ordre}", *p)
-        n = 10 if axe == "jour" else 7  # AAAA-MM-JJ ou AAAA-MM
-        return self.q(f"SELECT substr(jour,1,{n}) x, COUNT(*) FROM pointage "
-                      "WHERE jour BETWEEN ? AND ? GROUP BY x ORDER BY x", *p)
+        return self.q("SELECT jour, COUNT(*) FROM pointage "
+                      "WHERE jour BETWEEN ? AND ? GROUP BY jour", *p)
 
 def periode(genre, d):
     """Bornes (début, fin) de la période contenant la date d."""

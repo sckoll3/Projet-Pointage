@@ -1,5 +1,7 @@
 """Interface : pointage élève et espace responsable."""
 import sys
+from datetime import timedelta
+from matplotlib import dates as mdates
 from PySide6.QtCore import QDate
 from PySide6.QtWidgets import (QApplication, QWidget, QDialog, QVBoxLayout, QHBoxLayout,
     QFormLayout, QLabel, QLineEdit, QComboBox, QPushButton, QDateEdit, QTabWidget,
@@ -59,19 +61,30 @@ class Responsable(QDialog):
     def tracer(self):
         genre = self.genre.currentText()
         debut, fin = periode(genre, self.date_stats.date().toPython())
-        axe = {"Jour":"creneau", "Année scolaire":"mois"}.get(genre, "jour")
+        axe = "creneau" if genre == "Jour" else "jour"
+        presences = self.base.stats(debut, fin, axe)
+        if genre != "Jour":  # tous les jours de la période, même vides
+            comptes = dict(presences)
+            jours = [debut + timedelta(days=i) for i in range((fin - debut).days + 1)]
+            presences = [(j, comptes.get(j.isoformat(), 0)) for j in jours]
         motifs = self.base.stats(debut, fin, "motif")
         self.figure.clear()
         self.figure.suptitle(f"Du {debut:%d/%m/%Y} au {fin:%d/%m/%Y} : "
                              f"{sum(n for _, n in motifs)} présence(s)")
         graphes = self.figure.subplots(2, 1)
-        series = [(self.base.stats(debut, fin, axe), f"Par {axe}"), (motifs, "Par motif")]
+        series = [(presences, f"Par {axe}"), (motifs, "Par motif")]
         for g, (donnees, titre) in zip(graphes, series):
             g.bar([x for x, _ in donnees], [n for _, n in donnees])
             g.set_title(titre)
             g.yaxis.set_major_locator(MaxNLocator(integer=True))
             if len(donnees) > 10:
                 g.tick_params(axis="x", rotation=90, labelsize=7)
+        if genre != "Jour":  # une graduation par jour, semaine ou mois
+            repere, texte = {"Mois": (mdates.DayLocator(), "%d"),
+                             "Trimestre": (mdates.WeekdayLocator(byweekday=mdates.MO), "%d/%m")
+                             }.get(genre, (mdates.MonthLocator(), "%m/%Y"))
+            graphes[0].xaxis.set_major_locator(repere)
+            graphes[0].xaxis.set_major_formatter(mdates.DateFormatter(texte))
         self.toile.draw()
 
     def exporter(self):
