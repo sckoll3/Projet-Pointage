@@ -1,12 +1,14 @@
 """Accès aux données (SQLite) et calculs, sans interface."""
-import csv, hashlib, hmac, os, sqlite3, sys
+import csv, ctypes, hashlib, hmac, os, sqlite3, sys
+from contextlib import contextmanager
 from datetime import date, datetime
+from ctypes import wintypes
 from pathlib import Path
 
-# Dossier du .exe (PyInstaller) ou du script
+# Dossier du .exe (PyInstaller) ou du script : c'est là que se trouve pointage.db
 DOSSIER = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
 
-# Sonneries du lycée (appliquées à la création de pointage.db)
+# Sonneries du lycée (insérées à la création de pointage.db)
 CRENEAUX = [("M1","08:00","09:00"),
             ("M2","09:00","10:10"),
             ("M3","10:10","11:10"),
@@ -32,15 +34,59 @@ CREATE TABLE IF NOT EXISTS pointage(id INTEGER PRIMARY KEY, jour TEXT NOT NULL,
 CREATE TABLE IF NOT EXISTS admin(id INTEGER PRIMARY KEY CHECK(id=1), sel BLOB, empreinte BLOB);
 """
 
+ENTETE = b"POINTAGE2"  # début de tout fichier chiffré par ce logiciel
+
+class _Blob(ctypes.Structure):
+    _fields_ = [("taille", wintypes.DWORD), ("donnees", ctypes.POINTER(ctypes.c_char))]
+
+def _dpapi(chiffrer, octets):
+    """Chiffre ou déchiffre avec la clé du compte Windows (DPAPI : AES-256 + contrôle d'intégrité).
+    Aucune clé à stocker ni à installer : seul ce compte Windows peut relire le fichier."""
+    entree = _Blob(len(octets), ctypes.cast(ctypes.c_char_p(octets), ctypes.POINTER(ctypes.c_char)))
+    sortie = _Blob()
+    crypt32 = ctypes.windll.crypt32
+    fonction = crypt32.CryptProtectData if chiffrer else crypt32.CryptUnprotectData
+    if not fonction(ctypes.byref(entree), None, None, None, None, 0, ctypes.byref(sortie)):
+        raise ValueError("Base illisible : fichier modifié ou créé depuis un autre compte Windows.")
+    try:
+        return ctypes.string_at(sortie.donnees, sortie.taille)
+    finally:
+        ctypes.windll.kernel32.LocalFree(sortie.donnees)
+
+def lire_fichier(chemin):
+    """Déchiffre pointage.db (une ancienne base en clair est lue telle quelle)."""
+    brut = chemin.read_bytes()
+    if brut.startswith(b"SQLite format 3"):
+        return brut
+    if not brut.startswith(ENTETE):
+        raise ValueError("Base illisible : format inconnu (supprimer pointage.db et recommencer).")
+    return _dpapi(False, brut[len(ENTETE):])
+
 class Base:
     def __init__(self, chemin=DOSSIER / "pointage.db"):
-        self.cx = sqlite3.connect(chemin)
-        self.cx.execute("PRAGMA foreign_keys = ON")
+        self.chemin = chemin
+        self.cx = sqlite3.connect(":memory:")  # la base vit en mémoire, le fichier est chiffré
+        if chemin.exists():
+            self.cx.deserialize(lire_fichier(chemin))
+        self.cx.execute("PRAGMA foreign_keys = ON")  # refuse les liens vers des lignes inexistantes
         self.cx.executescript(SCHEMA)
-        with self.cx:
+        with self.transaction():  # transaction : tout est enregistré, ou rien
             if not self.creneaux():
                 self.cx.executemany("INSERT INTO creneau(libelle,debut,fin) VALUES(?,?,?)", CRENEAUX)
             self.cx.executemany("INSERT OR IGNORE INTO motif(libelle) VALUES(?)", [(m,) for m in MOTIFS])
+
+    @contextmanager
+    def transaction(self):
+        """Tout est enregistré, ou rien ; puis le fichier est réécrit chiffré."""
+        with self.cx:
+            yield
+        self.enregistrer()
+
+    def enregistrer(self):
+        donnees = ENTETE + _dpapi(True, self.cx.serialize())
+        temporaire = self.chemin.with_suffix(".tmp")
+        temporaire.write_bytes(donnees)
+        os.replace(temporaire, self.chemin)  # remplacement d'un bloc : pas de fichier à moitié écrit
 
     def q(self, sql, *p):
         return self.cx.execute(sql, p).fetchall()
@@ -68,7 +114,7 @@ class Base:
 
     def creer_admin(self, mdp):
         sel = os.urandom(16)
-        with self.cx:
+        with self.transaction():
             self.cx.execute("INSERT INTO admin VALUES(1,?,?)", (sel, self._hacher(mdp, sel)))
 
     def verifier_admin(self, mdp):
@@ -82,7 +128,7 @@ class Base:
         if eleve_id is None:
             raise ValueError("Choisissez votre classe puis votre nom.")
         try:
-            with self.cx:
+            with self.transaction():
                 self.cx.execute("INSERT INTO pointage(jour,eleve_id,creneau_id,motif_id) VALUES(?,?,?,?)",
                                 (date.today().isoformat(), eleve_id, creneau_id, motif_id))
         except sqlite3.IntegrityError:
@@ -90,7 +136,7 @@ class Base:
 
     def pointer_classe(self, classe, jour, creneau_id, motif_id):
         """Retourne le nombre d'élèves ajoutés (les doublons sont ignorés)."""
-        with self.cx:
+        with self.transaction():
             return self.cx.execute(
                 "INSERT OR IGNORE INTO pointage(jour,eleve_id,creneau_id,motif_id) "
                 "SELECT ?,id,?,? FROM eleve WHERE classe=?",
@@ -116,7 +162,7 @@ class Base:
             # Le mail sert de clé unique, mais seule son empreinte est stockée
             cle = hashlib.sha256(mel.lower().encode()).hexdigest()
             eleves.append((cle, nom, classe))
-        with self.cx:
+        with self.transaction():
             self.cx.executemany(
                 "INSERT INTO eleve(identifiant,nom,classe) VALUES(?,?,?) "
                 "ON CONFLICT(identifiant) DO UPDATE SET nom=excluded.nom, classe=excluded.classe",

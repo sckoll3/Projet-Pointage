@@ -267,6 +267,11 @@ if __name__ == "__main__":
     app.setStyle("Fusion")
     app.setStyleSheet(style_adapte())
     matplotlib.rcParams["font.size"] = 11 * echelle()  # texte des graphiques
-    fenetre = Pointage(Base())
+    try:
+        base = Base()
+    except Exception as e:
+        QMessageBox.critical(None, "Base de données", f"Impossible d'ouvrir la base.\n\n{e}")
+        sys.exit(1)
+    fenetre = Pointage(base)
     fenetre.show()
     sys.exit(app.exec())
